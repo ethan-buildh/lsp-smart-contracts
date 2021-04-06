@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-pragma solidity ^0.6.0;
+pragma solidity ^0.8.0;
 
 // interfaces
 import "../../submodules/ERC725/implementations/contracts/ERC725/IERC725X.sol";
-import "../_ERCs/IERC1271.sol";
+import "../../submodules/ERC725/implementations/contracts/IERC1271.sol";
 
 // modules
-import "@openzeppelin/contracts/introspection/ERC165.sol";
+import "@openzeppelin/contracts/utils/introspection/ERC165.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
 
 // libraries
-import "@openzeppelin/contracts/cryptography/ECDSA.sol";
-import "@openzeppelin/contracts/math/SafeMath.sol";
+import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import "@openzeppelin/contracts/utils/math/SafeMath.sol";
+
 
 contract SimpleKeyManager is ERC165, IERC1271, AccessControl {
     using ECDSA for bytes32;
@@ -29,9 +30,7 @@ contract SimpleKeyManager is ERC165, IERC1271, AccessControl {
     // EVENTS
     event Executed(uint256 indexed  _value, bytes _data);
 
-    constructor(address _account, address _newOwner)
-    public
-    {
+    constructor(address _account, address _newOwner) {
         // make owner an executor
         _setupRole(DEFAULT_ADMIN_ROLE, _newOwner);
         _setupRole(EXECUTOR_ROLE, _newOwner);
@@ -43,7 +42,7 @@ contract SimpleKeyManager is ERC165, IERC1271, AccessControl {
         // Link account
         Account = IERC725X(_account);
 
-        _registerInterface(_INTERFACE_ID_ERC1271);
+//        _registerInterface(_INTERFACE_ID_ERC1271);
     }
 
 
@@ -114,5 +113,14 @@ contract SimpleKeyManager is ERC165, IERC1271, AccessControl {
         return (hasRole(EXECUTOR_ROLE, recoveredAddress) || hasRole(DEFAULT_ADMIN_ROLE, recoveredAddress))
             ? _INTERFACE_ID_ERC1271
             : _ERC1271FAILVALUE;
+    }
+
+
+    /**
+     * @dev See {IERC165-supportsInterface}.
+     */
+    function supportsInterface(bytes4 interfaceId) public view virtual override(ERC165, AccessControl) returns (bool) {
+        return interfaceId == _INTERFACE_ID_ERC1271
+        || super.supportsInterface(interfaceId);
     }
 }
