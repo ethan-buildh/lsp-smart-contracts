@@ -26,30 +26,30 @@ contract UniversalReceiverAddressStore is ERC165Storage, ILSP1Delegate, AddressR
 
 
     function addAddress(address _address)
-    public
-    override
-    onlyAccount
-    returns(bool)
+        public
+        override
+        onlyAccount
+        returns(bool)
     {
         return addressStore.add(_address);
     }
 
     function removeAddress(address _address)
-    public
-    override
-    onlyAccount
-    returns(bool)
+        public
+        override
+        onlyAccount
+        returns(bool)
     {
         return addressStore.remove(_address);
     }
 
     function universalReceiverDelegate(address sender, bytes32 typeId, bytes memory)
-    external
-    override
-    onlyAccount
-    returns (bytes32)
+        external
+        override
+        onlyAccount
+        returns (bytes32)
     {
-//        require(typeId == _TOKENS_RECIPIENT_INTERFACE_HASH, 'UniversalReceiverDelegate: Type not supported');
+        // require(typeId == _TOKENS_RECIPIENT_INTERFACE_HASH, 'UniversalReceiverDelegate: Type not supported');
 
         // store tokens only if received, DO NOT revert on _TOKENS_SENDER_INTERFACE_HASH
         if(typeId == _TOKENS_RECIPIENT_INTERFACE_HASH)
