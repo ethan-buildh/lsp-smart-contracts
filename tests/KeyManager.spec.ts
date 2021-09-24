@@ -1,9 +1,14 @@
 import { SignerWithAddress } from "@nomiclabs/hardhat-ethers/signers";
 import { ethers } from "hardhat";
+import { encodeData, flattenEncodedData } from "@erc725/erc725.js";
 
 import {
+  ERC725Utils,
+  ERC725Utils__factory,
   ERC725Account,
   ERC725Account__factory,
+  KeyManagerHelper,
+  KeyManagerHelper__factory,
   KeyManager,
   KeyManager__factory,
   TargetContract,
@@ -12,41 +17,163 @@ import {
   Reentrancy__factory,
 } from "../build/types";
 
-import { expectRevert } from "@openzeppelin/test-helpers";
-import { Signer, Wallet } from "ethers";
-import { hashMessage, solidityKeccak256 } from "ethers/lib/utils";
+import { solidityKeccak256 } from "ethers/lib/utils";
 
+// custom helpers
 import {
-  KEY_PERMISSIONS,
-  KEY_ALLOWEDADDRESSES,
-  KEY_ALLOWEDFUNCTIONS,
-  ALL_PERMISSIONS,
-  PERMISSION_SETDATA,
-  PERMISSION_CALL,
-  PERMISSION_TRANSFERVALUE,
-} from "./utils/keymanager";
+  EMPTY_PAYLOAD,
+  DUMMY_PAYLOAD,
+  DUMMY_PRIVATEKEY,
+  ONE_ETH,
+  SCHEMA,
+  getRandomAddresses,
+  generateKeysAndValues,
+} from "./utils/helpers";
+import { INTERFACE_IDS } from "./utils/constants";
 
-// Operations
-const OPERATION_CALL = 0;
-const OPERATION_DELEGATECALL = 1;
-const OPERATION_DEPLOY = 2;
+import { KEYS, PERMISSIONS, OPERATIONS, allowedAddresses } from "./utils/keymanager";
 
-// Other
-const EMPTY_PAYLOAD = "0x";
-const DUMMY_PAYLOAD = "0xaabbccdd123456780000000000";
-const ONE_ETH = ethers.utils.parseEther("1");
-const DUMMY_PRIVATEKEY = "0xcafecafe7D0F0EBcafeC2D7cafe84cafe3248DDcafe8B80C421CE4C55A26cafe";
+describe("KeyManagerHelper", () => {
+  let abiCoder;
+  let accounts: SignerWithAddress[] = [];
 
-let allowedAddresses = [
-  "0xcafecafecafecafecafecafecafecafecafecafe",
-  "0xabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd",
-];
+  let erc725Account: ERC725Account,
+    keyManagerHelper: KeyManagerHelper,
+    targetContract: TargetContract,
+    erc725Utils: ERC725Utils;
+
+  let owner: SignerWithAddress, app: SignerWithAddress, user: SignerWithAddress;
+
+  beforeAll(async () => {
+    abiCoder = await ethers.utils.defaultAbiCoder;
+    accounts = await ethers.getSigners();
+    owner = accounts[0];
+    app = accounts[1];
+    user = accounts[2];
+
+    targetContract = await new TargetContract__factory(owner).deploy();
+
+    erc725Account = await new ERC725Account__factory(owner).deploy(owner.address);
+    erc725Utils = await new ERC725Utils__factory(owner).deploy();
+    keyManagerHelper = await new KeyManagerHelper__factory(
+      { "contracts/Utils/ERC725Utils.sol:ERC725Utils": erc725Utils.address },
+      owner
+    ).deploy(erc725Account.address);
+
+    await erc725Account.setData([KEYS.PERMISSIONS + owner.address.substr(2)], [PERMISSIONS.ALL], {
+      from: owner.address,
+    });
+
+    let allowedFunctions = ["0xaabbccdd", "0x3fb5c1cb", "0xc47f0027"];
+
+    await erc725Account.setData(
+      [KEYS.ALLOWEDADDRESSES + owner.address.substr(2)],
+      [abiCoder.encode(["address[]"], [allowedAddresses])]
+    );
+
+    await erc725Account.setData(
+      [KEYS.ALLOWEDFUNCTIONS + owner.address.substr(2)],
+      [abiCoder.encode(["bytes4[]"], [allowedFunctions])]
+    );
+  });
+
+  it("Shows the interfaceId for LSP6", async () => {
+    let lsp6InterfaceId = await keyManagerHelper.getInterfaceId();
+    console.log("LSP6 InterfaceId: ", lsp6InterfaceId);
+    expect(lsp6InterfaceId).toEqual(INTERFACE_IDS.LSP6);
+  });
+
+  describe("Reading ERC725's account storage", () => {
+    it("_getAllowedAddresses(...) - Should return list of owner's allowed addresses", async () => {
+      let bytesResult = await keyManagerHelper.getAllowedAddresses(owner.address, {
+        from: owner.address,
+      });
+      let allowedOwnerAddresses = abiCoder.decode(["address[]"], bytesResult);
+      let CheckSummedAllowedAddress = [
+        await ethers.utils.getAddress(allowedAddresses[0]),
+        await ethers.utils.getAddress(allowedAddresses[1]),
+      ];
+      expect(allowedOwnerAddresses).toEqual([CheckSummedAllowedAddress]);
+    });
+
+    it("_getAllowedAddresses(...) - Should return no addresses for app", async () => {
+      let bytesResult = await keyManagerHelper.getAllowedAddresses(app.address);
+      expect([bytesResult]).toEqual(["0x"]);
+
+      let resultFromAccount = await erc725Account.getData([
+        KEYS.ALLOWEDADDRESSES + app.address.substr(2),
+      ]);
+      expect(resultFromAccount).toEqual(["0x"]);
+    });
+
+    it("_getAllowedFunctions(...) - Should return list of owner's allowed functions", async () => {
+      let bytesResult = await keyManagerHelper.callStatic.getAllowedFunctions(owner.address);
+      let allowedOwnerFunctions = abiCoder.decode(["bytes4[]"], bytesResult);
+      let allowedFunctions = ["0xaabbccdd", "0x3fb5c1cb", "0xc47f0027"];
+      expect(allowedOwnerFunctions).toEqual([allowedFunctions]);
+
+      let resultFromAccount = await erc725Account.getData([
+        KEYS.ALLOWEDFUNCTIONS + owner.address.substr(2),
+      ]);
+      let decodedResultFromAccount = abiCoder.decode(["bytes4[]"], resultFromAccount[0]);
+
+      expect(decodedResultFromAccount).toEqual([allowedFunctions]);
+
+      // also make sure that both functions from keyManager and from erc725 account return the same thing
+      expect([bytesResult]).toEqual(resultFromAccount);
+    });
+
+    it("_getAllowedFunctions(...) - Should return no functions selectors for app.", async () => {
+      let bytesResult = await keyManagerHelper.getAllowedFunctions(app.address);
+      expect([bytesResult]).toEqual(["0x"]);
+
+      let resultFromAccount = await erc725Account.getData([
+        KEYS.ALLOWEDFUNCTIONS + app.address.substr(2),
+      ]);
+      expect(resultFromAccount).toEqual(["0x"]);
+    });
+  });
+
+  describe("Reading User's permissions", () => {
+    it("Should return 0xff for owner", async () => {
+      expect(await keyManagerHelper.getUserPermissions(owner.address)).toEqual("0xff"); // ALL_PERMISSIONS = "0xff"
+    });
+  });
+
+  describe("Testing permissions for allowed addresses / function", () => {
+    it("_isAllowedAddress(...) - Should return `true` for address listed in owner's allowed addresses", async () => {
+      expect(
+        await keyManagerHelper.callStatic.isAllowedAddress(
+          owner.address,
+          "0xcafecafecafecafecafecafecafecafecafecafe"
+        )
+      ).toBeTruthy();
+    });
+
+    it("_isAllowedAddress(...) - Should return `false` for address not listed in owner's allowed addresses", async () => {
+      expect(
+        await keyManagerHelper.callStatic.isAllowedAddress(
+          owner.address,
+          "0xdeadbeefdeadbeefdeaddeadbeefdeadbeefdead"
+        )
+      ).toBeFalsy();
+    });
+
+    it("_isAllowedAddress(...) - Should return `true`, user has all addresses whitelisted (= no list of allowed address)", async () => {
+      // assuming a scenario user wants to interact with app on via ERC725 account
+      expect(
+        await keyManagerHelper.callStatic.isAllowedAddress(user.address, app.address)
+      ).toBeTruthy();
+    });
+  });
+});
 
 describe("KeyManager", () => {
   let abiCoder;
   let accounts: SignerWithAddress[] = [];
 
-  let erc725Account: ERC725Account,
+  let erc725Utils: ERC725Utils,
+    erc725Account: ERC725Account,
     keyManager: KeyManager,
     targetContract: TargetContract,
     maliciousContract: Reentrancy;
@@ -54,7 +181,7 @@ describe("KeyManager", () => {
   let owner: SignerWithAddress,
     app: SignerWithAddress,
     user: SignerWithAddress,
-    externalApp,
+    externalApp: SignerWithAddress,
     newUser: SignerWithAddress;
 
   beforeAll(async () => {
@@ -64,66 +191,73 @@ describe("KeyManager", () => {
     owner = accounts[0];
     app = accounts[1];
     user = accounts[2];
-    // externalApp = accounts[3];
     externalApp = new ethers.Wallet(DUMMY_PRIVATEKEY, ethers.provider);
     user = accounts[4];
     newUser = accounts[5];
 
+    erc725Utils = await new ERC725Utils__factory(owner).deploy();
     erc725Account = await new ERC725Account__factory(owner).deploy(owner.address);
-    keyManager = await new KeyManager__factory(owner).deploy(erc725Account.address);
+    keyManager = await new KeyManager__factory(
+      { "contracts/Utils/ERC725Utils.sol:ERC725Utils": erc725Utils.address },
+      owner
+    ).deploy(erc725Account.address);
     targetContract = await new TargetContract__factory(owner).deploy();
     maliciousContract = await new Reentrancy__factory(accounts[6]).deploy(keyManager.address);
     // owner permissions
-    await erc725Account.setData(KEY_PERMISSIONS + owner.address.substr(2), ALL_PERMISSIONS, {
-      from: owner.address,
-    });
+    await erc725Account
+      .connect(owner)
+      .setData([KEYS.PERMISSIONS + owner.address.substr(2)], [PERMISSIONS.ALL]);
 
     // app permissions
-    let appPermissions = ethers.utils.hexZeroPad(PERMISSION_SETDATA + PERMISSION_CALL);
-    await erc725Account.setData(KEY_PERMISSIONS + app.address.substr(2), appPermissions, {
-      from: owner.address,
-    });
-    await erc725Account.setData(
-      KEY_ALLOWEDADDRESSES + app.address.substr(2),
-      abiCoder.encode(["address[]"], [[targetContract.address, user.address]])
-    );
-    await erc725Account.setData(
-      // do not allow the app to `setNumber` on TargetContract
-      KEY_ALLOWEDFUNCTIONS + app.address.substr(2),
-      abiCoder.encode(["bytes4[]"], [[targetContract.interface.getSighash("setName(string)")]])
-    );
+    let appPermissions = ethers.utils.hexZeroPad(PERMISSIONS.SETDATA + PERMISSIONS.CALL);
+    await erc725Account
+      .connect(owner)
+      .setData([KEYS.PERMISSIONS + app.address.substr(2)], [appPermissions]);
+    await erc725Account
+      .connect(owner)
+      .setData(
+        [KEYS.ALLOWEDADDRESSES + app.address.substr(2)],
+        [abiCoder.encode(["address[]"], [[targetContract.address, user.address]])]
+      );
+    // do not allow the app to `setNumber` on TargetContract
+    await erc725Account
+      .connect(owner)
+      .setData(
+        [KEYS.ALLOWEDFUNCTIONS + app.address.substr(2)],
+        [abiCoder.encode(["bytes4[]"], [[targetContract.interface.getSighash("setName(string)")]])]
+      );
 
     // user permissions
-    let userPermissions = ethers.utils.hexZeroPad(PERMISSION_SETDATA + PERMISSION_CALL);
-    await erc725Account.setData(KEY_PERMISSIONS + user.address.substr(2), userPermissions, {
-      from: owner.address,
-    });
+    let userPermissions = ethers.utils.hexZeroPad(PERMISSIONS.SETDATA + PERMISSIONS.CALL);
+    await erc725Account
+      .connect(owner)
+      .setData([KEYS.PERMISSIONS + user.address.substr(2)], [userPermissions]);
 
     // externalApp permissions
-    let externalAppPermissions = ethers.utils.hexZeroPad(PERMISSION_SETDATA + PERMISSION_CALL);
-    await erc725Account.setData(
-      KEY_PERMISSIONS + externalApp.address.substr(2),
-      externalAppPermissions,
-      { from: owner.address }
-    );
-    await erc725Account.setData(
-      KEY_ALLOWEDADDRESSES + externalApp.address.substr(2),
-      abiCoder.encode(["address[]"], [[targetContract.address, user.address]])
-    );
+    let externalAppPermissions = ethers.utils.hexZeroPad(PERMISSIONS.SETDATA + PERMISSIONS.CALL);
+    await erc725Account
+      .connect(owner)
+      .setData([KEYS.PERMISSIONS + externalApp.address.substr(2)], [externalAppPermissions]);
+    await erc725Account
+      .connect(owner)
+      .setData(
+        [KEYS.ALLOWEDADDRESSES + externalApp.address.substr(2)],
+        [abiCoder.encode(["address[]"], [[targetContract.address, user.address]])]
+      );
     await erc725Account.setData(
       // do not allow the externalApp to `setNumber` on TargetContract
-      KEY_ALLOWEDFUNCTIONS + externalApp.address.substr(2),
-      abiCoder.encode(["bytes4[]"], [[targetContract.interface.getSighash("setName(string)")]])
+      [KEYS.ALLOWEDFUNCTIONS + externalApp.address.substr(2)],
+      [abiCoder.encode(["bytes4[]"], [[targetContract.interface.getSighash("setName(string)")]])]
     );
 
-    // workaround to test security
+    // test security
     await erc725Account.setData(
-      KEY_PERMISSIONS + newUser.address.substr(2),
-      ethers.utils.hexZeroPad(PERMISSION_SETDATA + PERMISSION_CALL + PERMISSION_TRANSFERVALUE)
+      [KEYS.PERMISSIONS + newUser.address.substr(2)],
+      [ethers.utils.hexZeroPad(PERMISSIONS.SETDATA + PERMISSIONS.CALL + PERMISSIONS.TRANSFERVALUE)]
     );
 
     // switch account management to KeyManager
-    await erc725Account.transferOwnership(keyManager.address, { from: owner.address });
+    await erc725Account.connect(owner).transferOwnership(keyManager.address);
 
     /** @todo find other way to ensure ERC725 Account has always 10 ethers before each test (and not transfer every time test is re-run) */
     await owner.sendTransaction({
@@ -140,40 +274,60 @@ describe("KeyManager", () => {
     await targetContract.setNumber(5);
   });
 
+  it("Should support LSP6", async () => {
+    let result = await keyManager.callStatic.supportsInterface(INTERFACE_IDS.LSP6);
+    expect(result).toBeTruthy();
+  });
+
   // ensures owner is still erc725Account\'s admin (=all permissions)
   it("ensures owner is still erc725Account's admin (=all permissions)", async () => {
-    let permissions = await erc725Account.getData(KEY_PERMISSIONS + owner.address.substr(2));
+    let [permissions] = await erc725Account.getData([KEYS.PERMISSIONS + owner.address.substr(2)]);
     expect(permissions).toEqual("0xff", "Owner should have all permissions set");
+  });
+
+  it("get app permissions", async () => {
+    let [permissions] = await erc725Account.getData([KEYS.PERMISSIONS + app.address.substr(2)]);
+    expect(permissions).toEqual("0x0c", "Owner should have all permissions set");
   });
 
   describe("> testing permissions: CHANGEKEYS, SETDATA", () => {
     it("Owner should be allowed to change keys", async () => {
-      let key = KEY_PERMISSIONS + app.address.substr(2);
+      // change app's permissions
+      let key = KEYS.PERMISSIONS + app.address.substr(2);
 
       let payload = erc725Account.interface.encodeFunctionData("setData", [
-        key,
-        PERMISSION_SETDATA,
+        [key],
+        [PERMISSIONS.SETDATA],
       ]);
 
-      let result = await keyManager.callStatic.execute(payload, { from: owner.address });
+      let result = await keyManager.connect(owner).callStatic.execute(payload);
       expect(result).toBeTruthy();
 
-      await keyManager.execute(payload, { from: owner.address });
-      let fetchedResult = await erc725Account.callStatic.getData(key);
-      expect(Number(fetchedResult)).toEqual(PERMISSION_SETDATA);
+      await keyManager.connect(owner).execute(payload);
+      let fetchedResult = await erc725Account.callStatic.getData([key]);
+      expect(Number(fetchedResult)).toEqual(PERMISSIONS.SETDATA);
+
+      // reset app permissions
+      await keyManager.execute(
+        erc725Account.interface.encodeFunctionData("setData", [
+          [key],
+          [ethers.utils.hexZeroPad(PERMISSIONS.SETDATA + PERMISSIONS.CALL)],
+        ])
+      );
     });
 
     it("App should not be allowed to change keys", async () => {
       // malicious app trying to set all permissions
       let dangerousPayload = erc725Account.interface.encodeFunctionData("setData", [
-        KEY_PERMISSIONS + app.address.substr(2),
-        ALL_PERMISSIONS,
+        [KEYS.PERMISSIONS + app.address.substr(2)],
+        [PERMISSIONS.ALL],
       ]);
 
-      await expectRevert.unspecified(
-        keyManager.connect(app.address).execute(dangerousPayload)
-        // "KeyManager:_checkPermissions: Not authorized to change keys"
+      await expect(keyManager.connect(app).execute(dangerousPayload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: Not authorized to change keys"
       );
+
+      let [permissions] = await erc725Account.getData([KEYS.PERMISSIONS + app.address.substr(2)]);
     });
 
     it("Owner should be allowed to setData", async () => {
@@ -184,13 +338,13 @@ describe("KeyManager", () => {
         )
       );
 
-      let payload = erc725Account.interface.encodeFunctionData("setData", [key, value]);
+      let payload = erc725Account.interface.encodeFunctionData("setData", [[key], [value]]);
 
-      let callResult = await keyManager.callStatic.execute(payload, { from: owner.address });
+      let callResult = await keyManager.connect(owner).callStatic.execute(payload);
       expect(callResult).toBeTruthy();
 
-      await keyManager.execute(payload, { from: owner.address });
-      let fetchedResult = await erc725Account.callStatic.getData(key);
+      await keyManager.connect(owner).execute(payload);
+      let [fetchedResult] = await erc725Account.callStatic.getData([key]);
       expect(fetchedResult).toEqual(value);
     });
 
@@ -202,22 +356,220 @@ describe("KeyManager", () => {
         )
       );
 
-      let payload = erc725Account.interface.encodeFunctionData("setData", [key, value]);
+      let payload = erc725Account.interface.encodeFunctionData("setData", [[key], [value]]);
 
-      keyManager.connect(app.address);
-      let callResult = await keyManager.callStatic.execute(payload);
+      let callResult = await keyManager.connect(app).callStatic.execute(payload);
       expect(callResult).toBeTruthy();
 
-      await keyManager.execute(payload);
-      let fetchedResult = await erc725Account.callStatic.getData(key);
+      await keyManager.connect(app).execute(payload);
+      let [fetchedResult] = await erc725Account.callStatic.getData([key]);
       expect(fetchedResult).toEqual(value);
+    });
+  });
+
+  describe("> testing permissions: App not allowed to CHANGEKEYS (setting multiple mixed keys)", () => {
+    it("(should pass): adding one singleton key", async () => {
+      let elements = { MyFirstKey: "Hello Lukso!" };
+      let [keys, values] = generateKeysAndValues(elements);
+
+      let payload = erc725Account.interface.encodeFunctionData("setData", [keys, values]);
+
+      let callResult = await keyManager.connect(app).callStatic.execute(payload);
+      expect(callResult).toBeTruthy();
+
+      await keyManager.connect(app).execute(payload);
+      let fetchedResult = await erc725Account.callStatic.getData(keys);
+      expect(fetchedResult).toEqual(
+        Object.values(elements).map((value) =>
+          ethers.utils.hexlify(ethers.utils.toUtf8Bytes(value))
+        )
+      );
+    });
+
+    it("(should pass): adding 5 singleton keys", async () => {
+      // prettier-ignore
+      let elements = {
+        "MyFirstKey":   "aaaaaaaaaa",
+        "MySecondKey":  "bbbbbbbbbb",
+        "MyThirdKey":   "cccccccccc",
+        "MyFourthKey":  "dddddddddd",
+        "MyFifthKey":   "eeeeeeeeee",
+      };
+
+      let [keys, values] = generateKeysAndValues(elements);
+
+      let payload = erc725Account.interface.encodeFunctionData("setData", [keys, values]);
+
+      let callResult = await keyManager.connect(app).callStatic.execute(payload);
+      expect(callResult).toBeTruthy();
+
+      await keyManager.connect(app).execute(payload);
+      let fetchedResult = await erc725Account.callStatic.getData(keys);
+      expect(fetchedResult).toEqual(
+        Object.values(elements).map((value) =>
+          ethers.utils.hexlify(ethers.utils.toUtf8Bytes(value))
+        )
+      );
+    });
+
+    it("(should pass): adding 10 LSP3IssuedAssets", async () => {
+      let lsp3IssuedAssets = getRandomAddresses(10);
+
+      const data = { "LSP3IssuedAssets[]": lsp3IssuedAssets };
+
+      const encodedData = encodeData(data, SCHEMA);
+      const flattenedEncodedData = flattenEncodedData(encodedData);
+
+      let keys = [];
+      let values = [];
+
+      flattenedEncodedData.map((data) => {
+        keys.push(data.key);
+        values.push(data.value);
+      });
+
+      let payload = erc725Account.interface.encodeFunctionData("setData", [keys, values]);
+
+      let callResult = await keyManager.connect(app).callStatic.execute(payload);
+      expect(callResult).toBeTruthy();
+
+      await keyManager.connect(app).execute(payload);
+      let fetchedResult = await erc725Account.callStatic.getData(keys);
+      expect(fetchedResult).toEqual(values);
+    });
+
+    it("(should pass): setup a basic Universal Profile (`LSP3Profile`, `LSP3IssuedAssets[]` and `LSP1UniversalReceiverDelegate`)", async () => {
+      const basicUPSetup = {
+        LSP3Profile: {
+          hashFunction: "keccak256(utf8)",
+          hash: "0x820464ddfac1bec070cc14a8daf04129871d458f2ca94368aae8391311af6361",
+          url: "ifps://QmYr1VJLwerg6pEoscdhVGugo39pa6rycEZLjtRPDfW84UAx",
+        },
+        "LSP3IssuedAssets[]": [
+          "0xD94353D9B005B3c0A9Da169b768a31C57844e490",
+          "0xDaea594E385Fc724449E3118B2Db7E86dFBa1826",
+        ],
+        LSP1UniversalReceiverDelegate: "0x1183790f29BE3cDfD0A102862fEA1a4a30b3AdAb",
+      };
+
+      let encodedData = encodeData(basicUPSetup, SCHEMA);
+      let flattenedEncodedData = flattenEncodedData(encodedData);
+
+      let keys = [];
+      let values = [];
+
+      flattenedEncodedData.map((data) => {
+        keys.push(data.key);
+        values.push(data.value);
+      });
+
+      let payload = erc725Account.interface.encodeFunctionData("setData", [keys, values]);
+
+      let callResult = await keyManager.connect(app).callStatic.execute(payload);
+      expect(callResult).toBeTruthy();
+
+      await keyManager.connect(app).execute(payload);
+      let fetchedResult = await erc725Account.callStatic.getData(keys);
+      expect(fetchedResult).toEqual(values);
+    });
+
+    it("(should fail): give admin permission to an address", async () => {
+      let keys = [
+        KEYS.PERMISSIONS + user.address.substr(2),
+        KEYS.PERMISSIONS + newUser.address.substr(2),
+        KEYS.PERMISSIONS + accounts[6].address.substr(2),
+      ];
+
+      let values = [
+        ethers.utils.hexZeroPad(PERMISSIONS.SETDATA),
+        ethers.utils.hexZeroPad(PERMISSIONS.CALL + PERMISSIONS.TRANSFERVALUE),
+        ethers.utils.hexZeroPad(PERMISSIONS.SIGN),
+      ];
+
+      let failingPayload = erc725Account.interface.encodeFunctionData("setData", [keys, values]);
+
+      await expect(keyManager.connect(app).execute(failingPayload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: Not authorized to change keys"
+      );
+    });
+
+    it("(should fail): set permissions to 3 addresses", async () => {
+      let keys = [
+        KEYS.PERMISSIONS + user.address.substr(2),
+        KEYS.PERMISSIONS + newUser.address.substr(2),
+        KEYS.PERMISSIONS + accounts[6].address.substr(2),
+      ];
+
+      let values = [
+        ethers.utils.hexZeroPad(PERMISSIONS.SETDATA),
+        ethers.utils.hexZeroPad(PERMISSIONS.CALL + PERMISSIONS.TRANSFERVALUE),
+        ethers.utils.hexZeroPad(PERMISSIONS.SIGN),
+      ];
+
+      let failingPayload = erc725Account.interface.encodeFunctionData("setData", [keys, values]);
+
+      await expect(keyManager.connect(app).execute(failingPayload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: Not authorized to change keys"
+      );
+    });
+
+    it("(should fail): set 3 keys + 1 permission", async () => {
+      // prettier-ignore
+      let permissionKeyDisallowed = KEYS.PERMISSIONS + user.address.substr(2)
+      let permissionValueDisallowed = ethers.utils.hexZeroPad(
+        PERMISSIONS.CALL + PERMISSIONS.TRANSFERVALUE
+      );
+
+      let elements = {
+        KeyOne: "1111111111",
+        KeyTwo: "2222222222",
+        KeyThree: "3333333333",
+      };
+      let [keys, values] = generateKeysAndValues(elements);
+
+      keys.push(permissionKeyDisallowed);
+      values.push(permissionValueDisallowed);
+
+      let failingPayload = erc725Account.interface.encodeFunctionData("setData", [keys, values]);
+
+      await expect(keyManager.connect(app).execute(failingPayload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: Not authorized to change keys"
+      );
+    });
+
+    it("(should fail): set 3 keys + 3 permissions", async () => {
+      let elements = {
+        KeyOne: "1111111111",
+        KeyTwo: "2222222222",
+        KeyThree: "3333333333",
+      };
+
+      let [keys, values] = generateKeysAndValues(elements);
+
+      keys = keys.concat([
+        KEYS.PERMISSIONS + user.address.substr(2),
+        KEYS.PERMISSIONS + newUser.address.substr(2),
+        KEYS.PERMISSIONS + accounts[6].address.substr(2),
+      ]);
+
+      values = values.concat([
+        ethers.utils.hexZeroPad(PERMISSIONS.SETDATA),
+        ethers.utils.hexZeroPad(PERMISSIONS.CALL + PERMISSIONS.TRANSFERVALUE),
+        ethers.utils.hexZeroPad(PERMISSIONS.SIGN),
+      ]);
+
+      let failingPayload = erc725Account.interface.encodeFunctionData("setData", [keys, values]);
+
+      await expect(keyManager.connect(app).execute(failingPayload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: Not authorized to change keys"
+      );
     });
   });
 
   describe("> testing permissions: CALL, DELEGATECALL, DEPLOY", () => {
     it("Owner should be allowed to make a CALL", async () => {
       let executePayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         "0xcafecafecafecafecafecafecafecafecafecafe",
         0,
         DUMMY_PAYLOAD,
@@ -229,42 +581,39 @@ describe("KeyManager", () => {
 
     it("App should be allowed to make a CALL", async () => {
       let executePayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         targetContract.interface.encodeFunctionData("setName", ["Example"]),
       ]);
 
-      keyManager.connect(app.address);
-      let executeResult = await keyManager.callStatic.execute(executePayload);
+      let executeResult = await keyManager.connect(app).callStatic.execute(executePayload);
       expect(executeResult).toBeTruthy();
     });
 
     it("App should not be allowed to make a DELEGATECALL", async () => {
       let executePayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_DELEGATECALL,
+        OPERATIONS.DELEGATECALL,
         "0xcafecafecafecafecafecafecafecafecafecafe",
         0,
         DUMMY_PAYLOAD,
       ]);
 
-      await expectRevert.unspecified(
-        keyManager.connect(app.address).execute(executePayload)
-        // "KeyManager:_checkPermissions: not authorized to perform DELEGATECALL"
+      await expect(keyManager.connect(app).execute(executePayload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: not authorized to perform DELEGATECALL"
       );
     });
 
     it("App should not be allowed to DEPLOY a contract", async () => {
       let executePayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_DEPLOY,
+        OPERATIONS.DEPLOY,
         "0x0000000000000000000000000000000000000000",
         0,
         DUMMY_PAYLOAD,
       ]);
 
-      await expectRevert.unspecified(
-        keyManager.connect(app.address).execute(executePayload)
-        // "KeyManager:_checkPermissions: not authorized to perform DEPLOY"
+      await expect(keyManager.connect(app).execute(executePayload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: not authorized to perform DEPLOY"
       );
     });
   });
@@ -277,7 +626,7 @@ describe("KeyManager", () => {
       let initialAppBalance = await provider.getBalance(app.address);
 
       let transferPayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         app.address,
         ethers.utils.parseEther("3"),
         EMPTY_PAYLOAD,
@@ -295,7 +644,6 @@ describe("KeyManager", () => {
       expect(parseInt(newAppBalance)).toBeGreaterThan(parseInt(initialAppBalance));
     });
 
-    /** @debug fix error with provider to get balances */
     it("App should not be allowed to transfer ethers", async () => {
       let initialAccountBalance = await provider.getBalance(erc725Account.address);
       let initialUserBalance = await provider.getBalance(user.address);
@@ -303,13 +651,13 @@ describe("KeyManager", () => {
       // console.log("initialUserBalance: ", initialUserBalance)
 
       let transferPayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         user.address,
         ethers.utils.parseEther("3"),
         EMPTY_PAYLOAD,
       ]);
 
-      await expect(keyManager.connect(app.address).execute(transferPayload)).toBeRevertedWith(
+      await expect(keyManager.connect(app).execute(transferPayload)).toBeRevertedWith(
         "KeyManager:_checkPermissions: Not authorized to transfer ethers"
       );
 
@@ -326,7 +674,7 @@ describe("KeyManager", () => {
   describe("> testing permissions: ALLOWEDADDRESSES", () => {
     it("All addresses whitelisted = Owner should be allowed to interact with any address", async () => {
       let payload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         "0xcafecafecafecafecafecafecafecafecafecafe",
         0,
         DUMMY_PAYLOAD,
@@ -336,7 +684,7 @@ describe("KeyManager", () => {
       expect(result).toBeTruthy();
 
       let secondPayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         "0xabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd",
         0,
         DUMMY_PAYLOAD,
@@ -348,41 +696,38 @@ describe("KeyManager", () => {
 
     it("App should be allowed to interact with `TargetContract`", async () => {
       let payload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         EMPTY_PAYLOAD,
       ]);
 
-      keyManager.connect(app.address);
-      let result = await keyManager.callStatic.execute(payload);
+      let result = await keyManager.connect(app).callStatic.execute(payload);
       expect(result).toBeTruthy();
     });
 
     it("App should be allowed to interact with `user`", async () => {
       let payload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         user.address,
         0,
         EMPTY_PAYLOAD,
       ]);
 
-      keyManager.connect(app.address);
-      let result = await keyManager.callStatic.execute(payload);
+      let result = await keyManager.connect(app).callStatic.execute(payload);
       expect(result).toBeTruthy();
     });
 
     it("App should not be allowed to interact with `0xdeadbeef...` (not allowed address)", async () => {
       let payload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
         0,
         DUMMY_PAYLOAD,
       ]);
 
-      await expectRevert.unspecified(
-        keyManager.connect(app.address).execute(payload)
-        // "KeyManager:_checkPermissions: not authorized to perform DEPLOY"
+      await expect(keyManager.connect(app).execute(payload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: Not authorized to interact with this address"
       );
     });
   });
@@ -390,15 +735,14 @@ describe("KeyManager", () => {
   describe("> testing permissions: ALLOWEDFUNCTIONS", () => {
     it("App should not be allowed to run a non-allowed function (function signature = `0xbeefbeef`)", async () => {
       let payload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         "0xbeefbeef123456780000000000",
       ]);
 
-      await expectRevert.unspecified(
-        keyManager.connect(app.address).execute(payload)
-        // "KeyManager:_checkPermissions: Not authorised to run this function"
+      await expect(keyManager.connect(app).execute(payload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: Not authorised to run this function"
       );
     });
   });
@@ -407,14 +751,13 @@ describe("KeyManager", () => {
     it("Should pass if no addresses / functions are stored for a user", async () => {
       let randomPayload = "0xfafbfcfd1201456875dd";
       let executePayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         "0xcafecafecafecafecafecafecafecafecafecafe",
         0,
         randomPayload,
       ]);
 
-      keyManager.connect(user.address);
-      let callResult = await keyManager.callStatic.execute(executePayload);
+      let callResult = await keyManager.connect(user).callStatic.execute(executePayload);
       expect(callResult).toBeTruthy();
     });
   });
@@ -426,7 +769,7 @@ describe("KeyManager", () => {
 
       let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [newName]);
       let executePayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         targetContractPayload,
@@ -447,7 +790,7 @@ describe("KeyManager", () => {
 
       let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [newName]);
       let executePayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         targetContractPayload,
@@ -470,7 +813,7 @@ describe("KeyManager", () => {
         newNumber,
       ]);
       let executePayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         targetContractPayload,
@@ -496,13 +839,15 @@ describe("KeyManager", () => {
         newNumber,
       ]);
       let executePayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         targetContractPayload,
       ]);
 
-      await expectRevert.unspecified(keyManager.connect(app.address).execute(executePayload));
+      await expect(keyManager.connect(app.address).execute(executePayload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: Not authorised to run this function"
+      );
 
       let result = await targetContract.callStatic.getNumber();
       expect(parseInt(ethers.BigNumber.from(result).toNumber(), 10) !== newNumber);
@@ -521,21 +866,22 @@ describe("KeyManager", () => {
         "0x",
       ]);
 
-      await expectRevert.unspecified(
-        keyManager.execute(payload)
-        // "KeyManager:_checkPermissions: Invalid operation type"
+      await expect(keyManager.execute(payload)).toBeRevertedWith(
+        "KeyManager:_checkPermissions: Invalid operation type"
       );
     });
 
     it("Should revert because calling an unexisting function in ERC725", async () => {
-      await expectRevert.unspecified(
-        keyManager.execute("0xbad000000000000000000000000bad")
-        // "KeyManager:_checkPermissions: unknown function selector from ERC725 account"
+      await expect(keyManager.execute("0xbad000000000000000000000000bad")).toBeRevertedWith(
+        "KeyManager:_checkPermissions: unknown function selector from ERC725 account"
       );
     });
   });
 
   describe("> testing `executeRelay(...)`", () => {
+    // Use channelId = 0 for sequential nonce
+    let channelId = 0;
+
     it("Compare signature", async () => {
       let staticAddress = "0xcafecafecafecafecafecafecafecafecafecafe";
       let payload = `0x44c028fe00000000000000000000000000000000000000000000000000000000000000000000000000000000000000009fbda871d559710256a2502a2517b794b482db40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000064c47f00270000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000c416e6f74686572206e616d65000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000`;
@@ -543,82 +889,80 @@ describe("KeyManager", () => {
 
       // right hashing method with etherjs
       let hash = solidityKeccak256(
-        ["address", "bytes", "uint256"],
-        [staticAddress, payload, nonce]
+        ["address", "uint256", "bytes"],
+        [staticAddress, nonce, payload]
       );
 
       let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
 
-      expect(hash).toEqual("0x15f469cb343cc40aadc99db1d7707087bdb4f721787e80901d6dfabded8e45c7");
-      // expect: 0x15f469cb343cc40aadc99db1d7707087bdb4f721787e80901d6dfabded8e45c7
+      expect(hash).toEqual("0xb491e88483d56b1143c783cb4b60a85632f831e36147670bffc61bc57d7dad86");
+      // expect: 0xb491e88483d56b1143c783cb4b60a85632f831e36147670bffc61bc57d7dad86
       expect(signature).toEqual(
-        "0xea8970e8307d7746e34f2713016d0cabd9842f69765bd916d513c88d21f392ea75a24f05675cf59171758d6e9f7d3a9e620e73b2ba41b23c41ff868fe0b797381b"
+        "0x82544c08b894ebeb5c2beffd586e48860a39e11ea7e3bf9cf0c66062470b72695724b8a85902cb5433945cca7d0eeae2eef2265fac2e9e730ecd68df6dda9a181c"
       );
     });
 
-    /** @debug concatenate the hex in the message for the signature correctly */
     it("should execute a signed tx successfully", async () => {
       let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [
         "Another name",
       ]);
-      let nonce = await keyManager.callStatic.getNonce(externalApp.address);
+      let nonce = await keyManager.callStatic.getNonce(externalApp.address, channelId);
 
       let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         targetContractPayload,
       ]);
 
       let hash = ethers.utils.solidityKeccak256(
-        ["address", "bytes", "uint256"],
-        [keyManager.address, executeRelayCallPayload, nonce]
+        ["address", "uint256", "bytes"],
+        [keyManager.address, nonce, executeRelayCallPayload]
       );
 
       let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
 
       let result = await keyManager.callStatic.executeRelayCall(
-        executeRelayCallPayload,
         keyManager.address,
         nonce,
+        executeRelayCallPayload,
         signature
       );
       expect(result).toBeTruthy();
     });
 
-    /** @debug concatenate the hex in the message for the signature correctly */
     it("Should allow to `setName` via `executeRelay`", async () => {
       let newName = "Dagobah";
 
       let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [newName]);
-      let nonce = await keyManager.callStatic.getNonce(externalApp.address);
+      let nonce = await keyManager.callStatic.getNonce(externalApp.address, channelId);
 
       let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         targetContractPayload,
       ]);
 
       let hash = ethers.utils.solidityKeccak256(
-        ["address", "bytes", "uint256"],
-        [keyManager.address, executeRelayCallPayload, nonce]
+        ["address", "uint256", "bytes"],
+        [keyManager.address, nonce, executeRelayCallPayload]
       );
 
       let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
 
       let result = await keyManager.callStatic.executeRelayCall(
-        executeRelayCallPayload,
         keyManager.address,
         nonce,
+        executeRelayCallPayload,
         signature
       );
       expect(result).toBeTruthy();
 
       await keyManager.executeRelayCall(
-        executeRelayCallPayload,
         keyManager.address,
         nonce,
+        executeRelayCallPayload,
         signature,
         { gasLimit: 3_000_000 }
       );
@@ -629,36 +973,359 @@ describe("KeyManager", () => {
     it("Should not allow to `setNumber` via `executeRelay`", async () => {
       let currentNumber = await targetContract.callStatic.getNumber();
 
+      let nonce = await keyManager.callStatic.getNonce(externalApp.address, channelId);
       let targetContractPayload = targetContract.interface.encodeFunctionData("setNumber", [2354]);
-      let nonce = await keyManager.callStatic.getNonce(externalApp.address);
 
       let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         targetContractPayload,
       ]);
 
       let hash = ethers.utils.solidityKeccak256(
-        ["address", "bytes", "uint256"],
-        [keyManager.address, executeRelayCallPayload, nonce]
+        ["address", "uint256", "bytes"],
+        [keyManager.address, nonce, executeRelayCallPayload]
       );
 
       let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
 
-      await expectRevert.unspecified(
-        keyManager.executeRelayCall(executeRelayCallPayload, keyManager.address, nonce, signature)
-        // "KeyManager:_checkPermissions: Not authorised to run this function"
-      );
-      ``;
+      await expect(
+        keyManager.executeRelayCall(keyManager.address, nonce, executeRelayCallPayload, signature)
+      ).toBeRevertedWith("KeyManager:_checkPermissions: Not authorised to run this function");
 
       let endResult = await targetContract.callStatic.getNumber();
       expect(endResult.toString()).toEqual(currentNumber.toString());
     });
   });
 
+  describe("> testing sequential nonces (= channel 0)", () => {
+    let channelId = 0;
+    let latestNonce;
+
+    beforeEach(async () => {
+      latestNonce = await keyManager.callStatic.getNonce(externalApp.address, channelId);
+    });
+
+    it.each([
+      { callNb: "First", newName: "Yamen", expectedNonce: latestNonce + 1 },
+      { callNb: "Second", newName: "Nour", expectedNonce: latestNonce + 1 },
+      { callNb: "Third", newName: "Huss", expectedNonce: latestNonce + 1 },
+      { callNb: "Fourth", newName: "Moussa", expectedNonce: latestNonce + 1 },
+    ])(
+      "$callNb call > nonce should increment from $latestNonce to $expectedNonce",
+      async ({ callNb, newName, expectedNonce }) => {
+        let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [
+          newName,
+        ]);
+        let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
+          OPERATIONS.CALL,
+          targetContract.address,
+          0,
+          targetContractPayload,
+        ]);
+
+        let hash = ethers.utils.solidityKeccak256(
+          ["address", "uint256", "bytes"],
+          [keyManager.address, latestNonce, executeRelayCallPayload]
+        );
+
+        let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
+
+        await keyManager.executeRelayCall(
+          keyManager.address,
+          latestNonce,
+          executeRelayCallPayload,
+          signature,
+          { gasLimit: 3_000_000 }
+        );
+
+        let fetchedName = await targetContract.callStatic.getName();
+        let nonceAfter = await keyManager.callStatic.getNonce(externalApp.address, 0);
+
+        expect(fetchedName).toEqual(newName);
+        expect(nonceAfter).toEqBN(latestNonce.add(1)); // ensure the nonce incremented
+      }
+    );
+  });
+
+  describe("> testing multi-channel nonces (= channel n)", () => {
+    let nonces = [0, 1];
+
+    describe("channel 1", () => {
+      let channelId = 1;
+      let names = ["Fabian", "Yamen"];
+
+      it(`First call > nonce should increment from ${nonces[0]} to ${nonces[0] + 1}`, async () => {
+        let nonceBefore = await keyManager.getNonce(externalApp.address, channelId);
+        let newName = names[0];
+
+        let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [
+          newName,
+        ]);
+        let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
+          OPERATIONS.CALL,
+          targetContract.address,
+          0,
+          targetContractPayload,
+        ]);
+
+        let hash = ethers.utils.solidityKeccak256(
+          ["address", "uint256", "bytes"],
+          [keyManager.address, nonceBefore, executeRelayCallPayload]
+        );
+
+        let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
+
+        await keyManager.executeRelayCall(
+          keyManager.address,
+          nonceBefore,
+          executeRelayCallPayload,
+          signature,
+          { gasLimit: 3_000_000 }
+        );
+
+        let fetchedName = await targetContract.callStatic.getName();
+        let nonceAfter = await keyManager.callStatic.getNonce(externalApp.address, channelId);
+
+        expect(fetchedName).toEqual(newName);
+        expect(nonceAfter).toEqBN(nonceBefore.add(1)); // ensure the nonce incremented
+      });
+
+      it(`Second call > nonce should increment from ${nonces[1]} to ${nonces[1] + 1}`, async () => {
+        let nonceBefore = await keyManager.getNonce(externalApp.address, channelId);
+        let newName = names[1];
+
+        let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [
+          newName,
+        ]);
+        let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
+          OPERATIONS.CALL,
+          targetContract.address,
+          0,
+          targetContractPayload,
+        ]);
+
+        let hash = ethers.utils.solidityKeccak256(
+          ["address", "uint256", "bytes"],
+          [keyManager.address, nonceBefore, executeRelayCallPayload]
+        );
+
+        let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
+
+        await keyManager.executeRelayCall(
+          keyManager.address,
+          nonceBefore,
+          executeRelayCallPayload,
+          signature,
+          { gasLimit: 3_000_000 }
+        );
+
+        let fetchedName = await targetContract.callStatic.getName();
+        let nonceAfter = await keyManager.callStatic.getNonce(externalApp.address, channelId);
+
+        expect(fetchedName).toEqual(newName);
+        expect(nonceAfter).toEqBN(nonceBefore.add(1)); // ensure the nonce incremented
+      });
+    });
+
+    describe("channel 2", () => {
+      let channelId = 2;
+      let names = ["Hugo", "Reto"];
+
+      it(`First call > nonce should increment from ${nonces[0]} to ${nonces[0] + 1}`, async () => {
+        let nonceBefore = await keyManager.getNonce(externalApp.address, channelId);
+        let newName = names[0];
+
+        let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [
+          newName,
+        ]);
+        let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
+          OPERATIONS.CALL,
+          targetContract.address,
+          0,
+          targetContractPayload,
+        ]);
+
+        let hash = ethers.utils.solidityKeccak256(
+          ["address", "uint256", "bytes"],
+          [keyManager.address, nonceBefore, executeRelayCallPayload]
+        );
+
+        let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
+
+        await keyManager.executeRelayCall(
+          keyManager.address,
+          nonceBefore,
+          executeRelayCallPayload,
+          signature,
+          { gasLimit: 3_000_000 }
+        );
+
+        let fetchedName = await targetContract.callStatic.getName();
+        let nonceAfter = await keyManager.callStatic.getNonce(externalApp.address, channelId);
+
+        expect(fetchedName).toEqual(newName);
+        expect(nonceAfter).toEqBN(nonceBefore.add(1)); // ensure the nonce incremented
+      });
+
+      it(`Second call > nonce should increment from ${nonces[1]} to ${nonces[1] + 1}`, async () => {
+        let nonceBefore = await keyManager.getNonce(externalApp.address, channelId);
+        let newName = names[1];
+
+        let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [
+          newName,
+        ]);
+        let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
+          OPERATIONS.CALL,
+          targetContract.address,
+          0,
+          targetContractPayload,
+        ]);
+
+        let hash = ethers.utils.solidityKeccak256(
+          ["address", "uint256", "bytes"],
+          [keyManager.address, nonceBefore, executeRelayCallPayload]
+        );
+
+        let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
+
+        await keyManager.executeRelayCall(
+          keyManager.address,
+          nonceBefore,
+          executeRelayCallPayload,
+          signature,
+          { gasLimit: 3_000_000 }
+        );
+
+        let fetchedName = await targetContract.callStatic.getName();
+        let nonceAfter = await keyManager.callStatic.getNonce(externalApp.address, channelId);
+
+        expect(fetchedName).toEqual(newName);
+        expect(nonceAfter).toEqBN(nonceBefore.add(1)); // ensure the nonce incremented
+      });
+    });
+
+    describe("channel 3", () => {
+      let channelId = 3;
+      let names = ["Jean", "Lenny"];
+
+      it(`First call > nonce should increment from ${nonces[0]} to ${nonces[0] + 1}`, async () => {
+        let nonceBefore = await keyManager.getNonce(externalApp.address, channelId);
+        let newName = names[0];
+
+        let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [
+          newName,
+        ]);
+        let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
+          OPERATIONS.CALL,
+          targetContract.address,
+          0,
+          targetContractPayload,
+        ]);
+
+        let hash = ethers.utils.solidityKeccak256(
+          ["address", "uint256", "bytes"],
+          [keyManager.address, nonceBefore, executeRelayCallPayload]
+        );
+
+        let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
+
+        await keyManager.executeRelayCall(
+          keyManager.address,
+          nonceBefore,
+          executeRelayCallPayload,
+          signature,
+          { gasLimit: 3_000_000 }
+        );
+
+        let fetchedName = await targetContract.callStatic.getName();
+        let nonceAfter = await keyManager.callStatic.getNonce(externalApp.address, channelId);
+
+        expect(fetchedName).toEqual(newName);
+        expect(nonceAfter).toEqBN(nonceBefore.add(1)); // ensure the nonce incremented
+      });
+
+      it(`Second call > nonce should increment from ${nonces[1]} to ${nonces[1] + 1}`, async () => {
+        let nonceBefore = await keyManager.getNonce(externalApp.address, channelId);
+        let newName = names[1];
+
+        let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [
+          newName,
+        ]);
+        let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
+          OPERATIONS.CALL,
+          targetContract.address,
+          0,
+          targetContractPayload,
+        ]);
+
+        let hash = ethers.utils.solidityKeccak256(
+          ["address", "uint256", "bytes"],
+          [keyManager.address, nonceBefore, executeRelayCallPayload]
+        );
+
+        let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
+
+        await keyManager.executeRelayCall(
+          keyManager.address,
+          nonceBefore,
+          executeRelayCallPayload,
+          signature,
+          { gasLimit: 3_000_000 }
+        );
+
+        let fetchedName = await targetContract.callStatic.getName();
+        let nonceAfter = await keyManager.callStatic.getNonce(externalApp.address, channelId);
+
+        expect(fetchedName).toEqual(newName);
+        expect(nonceAfter).toEqBN(nonceBefore.add(1)); // ensure the nonce incremented
+      });
+    });
+
+    describe("channel 15", () => {
+      let channelId = 15;
+      it("First call > nonce should increment from 0 to 1", async () => {
+        let nonceBefore = await keyManager.getNonce(externalApp.address, channelId);
+        let newName = "Lukasz";
+
+        let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [
+          newName,
+        ]);
+        let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
+          OPERATIONS.CALL,
+          targetContract.address,
+          0,
+          targetContractPayload,
+        ]);
+
+        let hash = ethers.utils.solidityKeccak256(
+          ["address", "uint256", "bytes"],
+          [keyManager.address, nonceBefore, executeRelayCallPayload]
+        );
+
+        let signature = await externalApp.signMessage(ethers.utils.arrayify(hash));
+
+        await keyManager.executeRelayCall(
+          keyManager.address,
+          nonceBefore,
+          executeRelayCallPayload,
+          signature,
+          { gasLimit: 3_000_000 }
+        );
+
+        let fetchedName = await targetContract.callStatic.getName();
+        let nonceAfter = await keyManager.callStatic.getNonce(externalApp.address, channelId);
+
+        expect(fetchedName).toEqual(newName);
+        expect(nonceAfter).toEqBN(nonceBefore.add(1)); // ensure the nonce incremented
+      });
+    });
+  });
+
   describe("> testing Security", () => {
     let provider = ethers.provider;
+    let channelId = 0;
 
     it("Should revert because caller has no permissions set", async () => {
       let targetContractPayload = targetContract.interface.encodeFunctionData("setName", [
@@ -666,15 +1333,14 @@ describe("KeyManager", () => {
       ]);
 
       let executePayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         targetContract.address,
         0,
         targetContractPayload,
       ]);
 
-      await expectRevert.unspecified(
-        keyManager.connect(accounts[6].address).execute(executePayload)
-        // "KeyManager:_getUserPermissions: no permissions set for this user / caller"
+      await expect(keyManager.connect(accounts[6]).execute(executePayload)).toBeRevertedWith(
+        "KeyManager:_getUserPermissions: no permissions set for this user / caller"
       );
     });
 
@@ -682,7 +1348,7 @@ describe("KeyManager", () => {
       // we assume the owner is not aware that some malicious code is present at the recipient address (the recipient being a smart contract)
       // the owner simply aims to transfer 1 ether from his ERC725 Account to the recipient address (= the malicious contract)
       let transferPayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         maliciousContract.address,
         ONE_ETH,
         EMPTY_PAYLOAD,
@@ -712,45 +1378,42 @@ describe("KeyManager", () => {
     });
 
     it("Replay Attack should fail because of invalid nonce", async () => {
-      let nonce = await keyManager.callStatic.getNonce(newUser.address);
+      let nonce = await keyManager.callStatic.getNonce(newUser.address, channelId);
 
       let executeRelayCallPayload = erc725Account.interface.encodeFunctionData("execute", [
-        OPERATION_CALL,
+        OPERATIONS.CALL,
         maliciousContract.address,
         ONE_ETH,
         DUMMY_PAYLOAD,
       ]);
 
       let hash = ethers.utils.solidityKeccak256(
-        ["address", "bytes", "uint256"],
-        [keyManager.address, executeRelayCallPayload, nonce]
+        ["address", "uint256", "bytes"],
+        [keyManager.address, nonce, executeRelayCallPayload]
       );
 
       let signature = await newUser.signMessage(ethers.utils.arrayify(hash));
 
       // first call
       let result = await keyManager.callStatic.executeRelayCall(
-        executeRelayCallPayload,
         keyManager.address,
         nonce,
+        executeRelayCallPayload,
         signature
       );
       expect(result).toBeTruthy();
 
       await keyManager.executeRelayCall(
-        executeRelayCallPayload,
         keyManager.address,
         nonce,
+        executeRelayCallPayload,
         signature
       );
 
       // 2nd call = replay attack
-      await expectRevert.unspecified(
-        keyManager.executeRelayCall(executeRelayCallPayload, keyManager.address, nonce, signature, {
-          gasLimit: 3_000_000,
-        })
-        // "KeyManager:executeRelayCall: Incorrect nonce"
-      );
+      await expect(
+        keyManager.executeRelayCall(executeRelayCallPayload, keyManager.address, nonce, signature)
+      ).toBeRevertedWith("KeyManager:executeRelayCall: Incorrect nonce");
     });
   });
 });
