@@ -3,15 +3,8 @@
 pragma solidity ^0.8.0;
 
 // modules
-import "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import "../LSP8IdentifiableDigitalAsset.sol";
-import "../../LSP4DigitalAssetMetadata/LSP4Compatibility.sol";
-
-// libraries
-import "solidity-bytes-utils/contracts/BytesLib.sol";
-
-// interfaces
-import "./ILSP8CompatibilityForERC721.sol";
+import "./LSP8CompatibilityForERC721Core.sol";
 
 // constants
 import "./LSP8CompatibilityConstants.sol";
@@ -20,13 +13,11 @@ import "./LSP8CompatibilityConstants.sol";
  * @dev LSP8 extension, for compatibility for clients / tools that expect ERC721.
  */
 contract LSP8CompatibilityForERC721 is
-    ILSP8CompatibilityForERC721,
     LSP8IdentifiableDigitalAsset,
-    LSP4Compatibility
+    LSP8CompatibilityForERC721Core
 {
     using EnumerableSet for EnumerableSet.AddressSet;
 
-    /* solhint-disable no-empty-blocks */
     /**
      * @notice Sets the name, the symbol and the owner of the token
      * @param name_ The name of the token
@@ -191,17 +182,11 @@ contract LSP8CompatibilityForERC721 is
         public
         virtual
         override(
-            ILSP8IdentifiableDigitalAsset,
-            LSP8IdentifiableDigitalAssetCore
+            LSP8IdentifiableDigitalAssetCore,
+            LSP8CompatibilityForERC721Core
         )
     {
         super.authorizeOperator(operator, tokenId);
-
-        emit Approval(
-            tokenOwnerOf(tokenId),
-            operator,
-            abi.decode(abi.encodePacked(tokenId), (uint256))
-        );
     }
 
     function _transfer(
@@ -210,14 +195,15 @@ contract LSP8CompatibilityForERC721 is
         bytes32 tokenId,
         bool force,
         bytes memory data
-    ) internal virtual override {
+    )
+        internal
+        virtual
+        override(
+            LSP8IdentifiableDigitalAssetCore,
+            LSP8CompatibilityForERC721Core
+        )
+    {
         super._transfer(from, to, tokenId, force, data);
-
-        emit Transfer(
-            from,
-            to,
-            abi.decode(abi.encodePacked(tokenId), (uint256))
-        );
     }
 
     function _mint(
@@ -225,28 +211,25 @@ contract LSP8CompatibilityForERC721 is
         bytes32 tokenId,
         bool force,
         bytes memory data
-    ) internal virtual override {
+    )
+        internal
+        virtual
+        override(
+            LSP8IdentifiableDigitalAssetCore,
+            LSP8CompatibilityForERC721Core
+        )
+    {
         super._mint(to, tokenId, force, data);
-
-        emit Transfer(
-            address(0),
-            to,
-            abi.decode(abi.encodePacked(tokenId), (uint256))
-        );
     }
 
     function _burn(bytes32 tokenId, bytes memory data)
         internal
         virtual
-        override
+        override(
+            LSP8IdentifiableDigitalAssetCore,
+            LSP8CompatibilityForERC721Core
+        )
     {
         super._burn(tokenId, data);
-
-        address tokenOwner = tokenOwnerOf(tokenId);
-        emit Transfer(
-            tokenOwner,
-            address(0),
-            abi.decode(abi.encodePacked(tokenId), (uint256))
-        );
     }
 }
