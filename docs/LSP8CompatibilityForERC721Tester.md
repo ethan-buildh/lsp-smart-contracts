@@ -66,6 +66,23 @@ function balanceOf(address tokenOwner) external view returns (uint256)
 |---|---|---|
 | _0 | uint256 | The number of tokens owned by this address
 
+### burn
+
+```solidity
+function burn(uint256 tokenId, bytes data) external nonpayable
+```
+
+
+
+
+
+#### Parameters
+
+| Name | Type | Description |
+|---|---|---|
+| tokenId | uint256 | undefined
+| data | bytes | undefined
+
 ### getApproved
 
 ```solidity
