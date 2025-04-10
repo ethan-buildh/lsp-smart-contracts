@@ -42,6 +42,7 @@ contract LSP6SetDataTest is Test {
         vm.assume(bytes16(dataKey) != _LSP6KEY_ADDRESSPERMISSIONS_ARRAY_PREFIX);
         vm.assume(bytes6(dataKey) != _LSP6KEY_ADDRESSPERMISSIONS_PREFIX);
         vm.assume(bytes12(dataKey) != _LSP1_UNIVERSAL_RECEIVER_DELEGATE_PREFIX);
+        vm.assume(dataKey != _LSP1_UNIVERSAL_RECEIVER_DELEGATE_KEY);
         vm.assume(bytes12(dataKey) != _LSP17_EXTENSION_PREFIX);
 
         // Give owner ability to transfer ownership
@@ -97,20 +98,6 @@ contract LSP6SetDataTest is Test {
         );
         keyManager.execute(callData);
 
-        // // CHECK the LSP20 verification function reverts as well
-        // vm.expectRevert();
-        // keyManager.lsp20VerifyCall(
-        //     malicious,
-        //     address(account),
-        //     malicious,
-        //     0,
-        //     functionArgs
-        // );
-
-        // // CHECK it reverts when calling directly the Universal Profile
-        // vm.expectRevert();
-        // account.setData(dataKey, dataValue);
-
         vm.stopPrank();
     }
 
@@ -138,6 +125,7 @@ contract LSP6SetDataTest is Test {
         vm.assume(bytes16(dataKey) != _LSP6KEY_ADDRESSPERMISSIONS_ARRAY_PREFIX);
         vm.assume(bytes6(dataKey) != _LSP6KEY_ADDRESSPERMISSIONS_PREFIX);
         vm.assume(bytes12(dataKey) != _LSP1_UNIVERSAL_RECEIVER_DELEGATE_PREFIX);
+        vm.assume(dataKey != _LSP1_UNIVERSAL_RECEIVER_DELEGATE_KEY);
         vm.assume(bytes12(dataKey) != _LSP17_EXTENSION_PREFIX);
 
         // Give owner ability to transfer ownership
@@ -237,20 +225,6 @@ contract LSP6SetDataTest is Test {
             )
         );
         keyManager.execute(callData);
-
-        // TODO: decide what to do with these functions and where to put them
-        // CHECK the LSP20 verification function reverts as well
-        // vm.expectRevert();
-        // keyManager.lsp20VerifyCall(
-        //     malicious,
-        //     address(account),
-        //     malicious,
-        //     0,
-        //     functionArgs
-        // );
-
-        // CHECK it reverts when calling directly the Universal Profile
-        // account.setData(dataKey, dataValue);
 
         vm.stopPrank();
     }
