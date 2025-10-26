@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.15.0](https://github.com/ethan-buildh/lsp-smart-contracts/compare/lsp20-contracts-v0.15.5...lsp20-contracts-v0.15.0) (2025-10-26)
+
+
+### Bug Fixes
+
+* abi exports for up, lsp16 & lsp23 packages ([ea2e33e](https://github.com/ethan-buildh/lsp-smart-contracts/commit/ea2e33e7046dc497dd2c01ac4bdbbc06e6a354af))
+* add missing `"package"` script and missing artifacts ([295cfac](https://github.com/ethan-buildh/lsp-smart-contracts/commit/295cfac556097042dc34b8f0eb690488e8ad52ed))
+* adjust build to export without errors Typescript typed ABIs from `@lukso/lsp20-contracts` package ([e549cfb](https://github.com/ethan-buildh/lsp-smart-contracts/commit/e549cfba8041e6fa353197ef2bae1389817961f8))
+* error when importing `/types` folder from packages ([894a616](https://github.com/ethan-buildh/lsp-smart-contracts/commit/894a6167e48ab24e0328bbb14dabe31b88f7cee7))
+* fix release process to include `artifacts/*.json` folder ([bbb7cb3](https://github.com/ethan-buildh/lsp-smart-contracts/commit/bbb7cb33e255e94ffe2abed269e1b4dcc81b9a09))
+* order of exports to allow exporting constants + abi from CJS and ESM ([6df0a91](https://github.com/ethan-buildh/lsp-smart-contracts/commit/6df0a9102afc8e626c1350a6088f263c935e1dea))
+* upgrade nodejs to v22 to fix failed release CI ([9abefd2](https://github.com/ethan-buildh/lsp-smart-contracts/commit/9abefd224c5c75974275564942b9dbc25a572fa1))
+
+
+### Miscellaneous Chores
+
+* release 0.12.0 ([fff8cd5](https://github.com/ethan-buildh/lsp-smart-contracts/commit/fff8cd57fdaab7878fd665cb30f8a79bf4d5bfc3))
+* release 0.13.0 ([#817](https://github.com/ethan-buildh/lsp-smart-contracts/issues/817)) ([c51d767](https://github.com/ethan-buildh/lsp-smart-contracts/commit/c51d767b844514e4af8e9e286b7fb47053d3bb1a))
+* release lsp-smart-contracts 0.15.0 ([e1b42d9](https://github.com/ethan-buildh/lsp-smart-contracts/commit/e1b42d9b9b7a1bdf222c4d0824bf4142d0b5e9c2))
+* release lsp-smart-contracts 0.15.0-rc.1 ([f9036f0](https://github.com/ethan-buildh/lsp-smart-contracts/commit/f9036f06de223c8609cd9a902d8d86a429aad1d7))
+* release lsp-smart-contracts 0.15.0-rc.2 ([258cb67](https://github.com/ethan-buildh/lsp-smart-contracts/commit/258cb67ca63f8df31a1abea517b170f535f1be64))
+* release lsp-smart-contracts 0.15.0-rc.3 ([bccd90a](https://github.com/ethan-buildh/lsp-smart-contracts/commit/bccd90acbde1a22687b8fdd0381264d643108920))
+* release lsp-smart-contracts 0.15.0-rc.4 ([7f20fa0](https://github.com/ethan-buildh/lsp-smart-contracts/commit/7f20fa0513417c412138b785c1eab1acdce4443f))
+* release lsp-smart-contracts 0.15.0-rc.5 ([1fa84d4](https://github.com/ethan-buildh/lsp-smart-contracts/commit/1fa84d416e2b00f637a088001547da52a29779ba))
+
 ## [0.15.5](https://github.com/lukso-network/lsp-smart-contracts/compare/lsp20-contracts-v0.15.4...lsp20-contracts-v0.15.5) (2025-06-19)
 
 
